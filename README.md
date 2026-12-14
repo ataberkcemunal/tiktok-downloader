@@ -15,7 +15,7 @@ Files are named `username (Display Name) - caption - id`.
 ## Install
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/).
-2. Open `tiktok-downloader.user.js` in this repository, click **Raw**, and let Tampermonkey install it.
+2. Open `tiktok-downloader.user.js` in this repository, click **Raw**, and let Tampermonkey install it. Tampermonkey then updates it by itself when a new version is published here.
 
 ## Notes
 
