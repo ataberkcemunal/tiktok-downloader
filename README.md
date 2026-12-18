@@ -1,23 +1,55 @@
 # TikTok Downloader
 
-A userscript that adds download buttons to TikTok and saves videos in the best quality TikTok's web player offers, without the watermark.
-
-- **Videos:** every version TikTok sends is ranked by size, then bitrate, then codec. The best one that downloads completely is saved (often 1080p H.265).
-- **Photo posts:** one button saves the photo that is showing, another saves every photo at full size.
-- **Where the buttons are:** under Share in the feed and on a video's page, in the viewer opened from a grid, under stories, and on a bar over every thumbnail (profile, search, explore).
-- **Profile picture:** open it in a new tab or download it at its largest.
-- **All posts:** "All posts" at the end of a profile's row of tabs opens a tab with every post as a card, with download buttons.
-- **Download history:** downloaded items turn pink. Downloads are remembered in Tampermonkey's storage; stories are forgotten after a day.
-- **List of downloads:** choose **Downloads** in Tampermonkey's menu to see everything you downloaded, newest first. Each line has a small picture, the account, the caption, the time and a link, and the list can be searched. Forgetting a line makes its button plain again; the file stays where it is.
-
-Files are named `username (Display Name) - caption - id`.
+Save videos, photo posts, stories and profile pictures from TikTok in your browser.
+The script selects the highest-quality video it can download from the web player.
 
 ## Install
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/).
-2. Open `tiktok-downloader.user.js` in this repository, click **Raw**, and let Tampermonkey install it. Tampermonkey then updates it by itself when a new version is published here.
+2. [Install TikTok Downloader](https://raw.githubusercontent.com/ataberkcemunal/tiktok-downloader/main/tiktok-downloader.user.js) and confirm in Tampermonkey.
+3. Reload TikTok. Allow pop-ups on TikTok if the gallery or picture viewer does not open.
 
-## Notes
+## Download media
 
-- TikTok limits how fast a profile's list of posts can be loaded. After about ten pages in a few minutes it shows a puzzle on its page. Solve it there, and the "All posts" tab carries on by itself.
-- For personal archiving of content you have the right to keep. Re-uploading other people's content may break TikTok's terms and copyright law.
+| Where | What to do |
+| --- | --- |
+| Feed or video page | Look below Share. Hover over Save to see the video quality. |
+| Photo post | Save the current photo or choose **All** to save every photo separately. |
+| Profile, search or explore grid | Hover over a thumbnail. For photo posts, the button saves every photo. |
+| Viewer opened from a grid | Look beside Favourites. |
+| Story | Look beside Share. |
+| Profile picture | Download the largest available image or open it in a new tab. Click to zoom. When the download button appears, press `S` to save. |
+
+Files follow the pattern `username (Display Name) - caption - id`.
+
+## Browse a profile
+
+Select **All posts** at the end of the profile tabs. Scroll to load more posts.
+Each card links to the original post and shows its video or photos with download controls.
+Select **Only photo posts** to hide videos.
+
+If TikTok pauses loading and shows a puzzle, solve it on the TikTok page.
+The gallery retries automatically.
+
+## Video quality and compatibility
+
+The script ranks video versions by pixel count, then bitrate, then codec, preferring H.265
+on a tie. It tries the next version if a download fails. Web player versions can be available
+without a watermark. Resolution and available formats vary by post.
+
+If your player cannot decode H.265, set `tiktokDownloader.codec` to `h264` in TikTok’s
+local storage using your browser’s developer tools, then reload. This filters the ranked
+versions and may reduce resolution. Remove the setting and reload to restore automatic
+selection. The web player URL remains a fallback.
+
+## Download history
+
+Saved items turn pink. Click again to download another copy. Story markers expire after
+a day. Open **Downloads** in Tampermonkey to search recent and older entries by account
+or caption, reopen a post, or forget a download. Forgetting clears the marker and keeps
+the file on disk. History is stored in Tampermonkey.
+
+Use this script only for content you have permission to save. Respect creators’ rights
+and TikTok’s terms. This project is independent of TikTok.
+
+[MIT License](LICENSE)

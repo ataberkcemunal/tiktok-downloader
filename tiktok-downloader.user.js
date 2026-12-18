@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         TikTok Downloader
-// @version      0.2.26
+// @version      0.2.27
 // @description  Adds a download button to TikTok videos and photo posts that saves the best quality without a watermark.
 // @match        https://www.tiktok.com/*
 // @grant        GM_getValue
@@ -55,9 +55,10 @@
 (() => {
   "use strict";
 
-  const AUTO_START = true;
+  /* True in Tampermonkey, whether the loader reads this file or the built userscript runs. */
+  const AUTO_START = typeof GM_registerMenuCommand === "function";
   /* Set by build.js to the userscript's version. */
-  const VERSION = "0.2.26";
+  const VERSION = "0.2.27";
   const HOST_TAG = "tiktok-downloader";
   const LOG = "[TikTok Downloader]";
   const CODEC_SETTING = "tiktokDownloader.codec";
