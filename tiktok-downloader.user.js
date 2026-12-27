@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         TikTok Downloader
-// @version      0.3.1
+// @version      0.4.0
 // @description  Adds a download button to TikTok videos and photo posts that saves the best quality without a watermark.
 // @match        https://www.tiktok.com/*
 // @grant        GM_getValue
@@ -59,7 +59,7 @@
   /* True in Tampermonkey, whether the loader reads this file or the built userscript runs. */
   const AUTO_START = typeof GM_registerMenuCommand === "function";
   /* Set by build.js to the userscript's version. */
-  const VERSION = "0.3.1";
+  const VERSION = "0.4.0";
   const HOST_TAG = "tiktok-downloader";
   const LOG = "[TikTok Downloader]";
   const CODEC_SETTING = "tiktokDownloader.codec";
@@ -763,33 +763,86 @@
     return tab;
   }
 
-  /* Clicking a picture zooms to full size (twice the size for small pictures) keeping the clicked
-     point under the pointer; clicking again fits it. box: the flex box it is centred in;
-     scroller: what scrolls (the box itself in the viewer). */
-  function zoomOnClick(image, box, scroller, fitStyle) {
-    let zoomed = false;
-    image.addEventListener("click", event => {
-      const rect = image.getBoundingClientRect();
-      const ratioX = (event.clientX - rect.left) / rect.width;
-      const ratioY = (event.clientY - rect.top) / rect.height;
-      zoomed = !zoomed;
-      if (!zoomed) {
-        box.style.alignItems = box.style.justifyContent = "center";
-        image.style.cssText = fitStyle;
-        return;
-      }
-      const width = Math.max(image.naturalWidth, rect.width * 2);
+  /* Click: zooms to full size (twice the size for small photos), or fits the photo again. Wheel or
+     trackpad pinch: zooms in and out, down to the fitted size. Both keep the point under the
+     pointer in place. A zoomed photo is moved by dragging it. box: the flex container holding the
+     image; scroller: what scrolls while it is zoomed, box itself or the page. */
+  const zoomFactor = event => {
+    const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1);
+    /* A pinch arrives as a wheel event with Ctrl and much smaller steps. */
+    return Math.exp(-Math.max(-120, Math.min(120, pixels)) * (event.ctrlKey ? 0.01 : 0.002));
+  };
+  function makeZoomable(image, box, scroller, fitStyle) {
+    /* The width when fitted; 0 while it is fitted. */
+    let fitWidth = 0;
+    let drag = null;
+    let dragged = false;
+    image.draggable = false;
+    const fit = () => {
+      fitWidth = 0;
+      box.style.alignItems = box.style.justifyContent = "center";
+      image.style.cssText = fitStyle;
+    };
+    const zoomTo = (width, event) => {
+      const before = image.getBoundingClientRect();
+      if (!fitWidth) fitWidth = before.width;
+      const ratioX = (event.clientX - before.left) / before.width;
+      const ratioY = (event.clientY - before.top) / before.height;
+      /* margin:auto keeps a photo that still fits centred, while a larger one starts at the edge
+         and can be scrolled to every side; centring it with justify-content would cut off its top
+         and left. */
       box.style.alignItems = box.style.justifyContent = "flex-start";
       image.style.cssText = "flex:none;margin:auto;max-width:none;max-height:none;cursor:zoom-out;width:" + width + "px";
-      const zoomedRect = image.getBoundingClientRect();
-      const origin = box === scroller ? box.getBoundingClientRect() : { left: 0, top: 0 };
-      scroller.scrollLeft = ratioX * zoomedRect.width - (event.clientX - origin.left);
-      scroller.scrollTop = ratioY * zoomedRect.height - (event.clientY - origin.top);
+      const after = image.getBoundingClientRect();
+      scroller.scrollLeft += after.left + ratioX * after.width - event.clientX;
+      scroller.scrollTop += after.top + ratioY * after.height - event.clientY;
+    };
+    image.addEventListener("click", event => {
+      if (dragged) {
+        dragged = false;
+        return;
+      }
+      if (fitWidth) fit();
+      else zoomTo(Math.max(image.naturalWidth, image.getBoundingClientRect().width * 2), event);
     });
+    image.addEventListener("wheel", event => {
+      /* Sideways scrolling still moves a zoomed photo. */
+      if (!event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      event.preventDefault();
+      const now = image.getBoundingClientRect().width;
+      if (!now || !image.naturalWidth) return;
+      const smallest = fitWidth || now;
+      const width = Math.min(now * zoomFactor(event), Math.max(image.naturalWidth, smallest) * 4);
+      if (width > smallest * 1.01) zoomTo(width, event);
+      else if (fitWidth) fit();
+    }, { passive: false });
+    image.addEventListener("pointerdown", event => {
+      dragged = false;
+      /* Touch scrolls by itself. */
+      if (!fitWidth || event.button || event.pointerType === "touch") return;
+      drag = { x: event.clientX, y: event.clientY, left: scroller.scrollLeft, top: scroller.scrollTop };
+      image.setPointerCapture(event.pointerId);
+    });
+    image.addEventListener("pointermove", event => {
+      if (!drag) return;
+      const x = event.clientX - drag.x;
+      const y = event.clientY - drag.y;
+      if (!dragged && Math.hypot(x, y) < 5) return;
+      dragged = true;
+      image.style.cursor = "grabbing";
+      scroller.scrollLeft = drag.left - x;
+      scroller.scrollTop = drag.top - y;
+    });
+    const drop = () => {
+      drag = null;
+      if (fitWidth) image.style.cursor = "zoom-out";
+    };
+    image.addEventListener("pointerup", drop);
+    image.addEventListener("pointercancel", drop);
   }
 
   /* Shows a picture in the tab, from a downloaded file or, when it couldn't be downloaded, from
-     its address. Clicking zooms (zoomOnClick). Only a downloaded file gets a Download button (and the S key): a picture shown from its address couldn't be downloaded. */
+     its address. Click and wheel zoom (makeZoomable). Only a downloaded file gets a Download button (and the S key): a picture shown from its address couldn't be downloaded. */
   function showImage(tab, { blob, url }, namePrefix) {
     if (tab.closed) return;
     const doc = tab.document;
@@ -805,7 +858,7 @@
     image.style.cssText = fitStyle;
     doc.body.append(image);
 
-    zoomOnClick(image, doc.body, doc.scrollingElement, fitStyle);
+    makeZoomable(image, doc.body, doc.scrollingElement, fitStyle);
 
     if (blob) {
       /* The Download button, fixed at the bottom centre so it stays in reach while zoomed. */
@@ -1081,9 +1134,11 @@
     link.rel = "noopener";
     link.title = "Open the post on TikTok";
     link.textContent = "Post ↗";
-    /* Downloading the whole post repaints the buttons of its photos too. */
-    const all = photos
-      ? makeSmallButton("stack", count > 1 ? "Download all " + count + " photos" : "Download the photo",
+    /* The only download button of a video or single photo. Downloading a whole post repaints the
+       buttons of its photos too. */
+    const all = photos && count === 1
+      ? makeSmallButton("download", "Download photo", () => savePhoto(item, 0), () => "p:" + id + ":0", repaintAll)
+      : photos ? makeSmallButton("stack", "Download all " + count + " photos",
         onProgress => downloadItem(id, onProgress), () => "a:" + id, repaintAll)
       : makeSmallButton("download", "Download video", onProgress => downloadItem(id, onProgress), () => "v:" + id, repaintAll);
     head.append(spacer, link, tabButtons(doc, ".pill{padding:2px}.pill button{width:28px;height:28px}.pill svg{width:16px;height:16px}", [all]));
@@ -1128,7 +1183,8 @@
     tile.append(element, tabButtons(doc, ".bar{position:absolute;left:8px;top:8px;pointer-events:auto}", [
       makeSmallButton("expand", "Enlarge", enlarge),
       openButton(),
-      saveButton(),
+      /* A single photo is saved with the button at the top of its card. */
+      ...(count > 1 ? [saveButton()] : []),
     ]));
     if (count > 1) {
       const badge = doc.createElement("span");
@@ -1163,7 +1219,6 @@
     tile.view = { item, isVideo: true, urls: sources, cover, buttons: () => [saveButton()] };
     tile.append(element, tabButtons(doc, ".bar{position:absolute;left:8px;top:8px;pointer-events:auto}", [
       makeSmallButton("expand", "Enlarge", () => openViewer(tab, tile)),
-      saveButton(),
     ]));
     if (best) {
       const badge = doc.createElement("span");
@@ -1339,7 +1394,7 @@
         const image = doc.createElement("img");
         image.alt = view.item.desc || "Photo";
         image.style.cssText = "cursor:zoom-in";
-        zoomOnClick(image, stage, stage, "cursor:zoom-in");
+        makeZoomable(image, stage, stage, "cursor:zoom-in");
         stage.replaceChildren(image);
         load(image, view.urls, () => say("This photo couldn't be loaded."));
       }
