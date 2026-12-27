@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         TikTok Downloader
-// @version      0.4.0
+// @version      0.5.0
 // @description  Adds a download button to TikTok videos and photo posts that saves the best quality without a watermark.
 // @match        https://www.tiktok.com/*
 // @grant        GM_getValue
@@ -59,7 +59,7 @@
   /* True in Tampermonkey, whether the loader reads this file or the built userscript runs. */
   const AUTO_START = typeof GM_registerMenuCommand === "function";
   /* Set by build.js to the userscript's version. */
-  const VERSION = "0.4.0";
+  const VERSION = "0.5.0";
   const HOST_TAG = "tiktok-downloader";
   const LOG = "[TikTok Downloader]";
   const CODEC_SETTING = "tiktokDownloader.codec";
@@ -860,6 +860,11 @@
 
     makeZoomable(image, doc.body, doc.scrollingElement, fitStyle);
 
+    /* Esc goes back: closing the tab shows the one it was opened from. */
+    doc.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !doc.fullscreenElement) tab.close();
+    });
+
     if (blob) {
       /* The Download button, fixed at the bottom centre so it stays in reach while zoomed. */
       const host = doc.createElement(HOST_TAG);
@@ -947,8 +952,9 @@
       aid: "1988", ...sharedParams(), from_page: "user", referer: profile, root_referer: profile, secUid,
       count: "16", cursor, coverFormat: "2", needPinnedItemIds: "true", post_item_list_request_type: "0", enable_cache: "false",
     });
-    const response = await page.fetch("/api/post/item_list/?" + query, { credentials: "include" });
-    const data = response.ok ? await response.json().catch(() => null) : null;
+    /* A dropped connection counts as no answer, so it is tried again too. */
+    const response = await page.fetch("/api/post/item_list/?" + query, { credentials: "include" }).catch(() => null);
+    const data = response?.ok ? await response.json().catch(() => null) : null;
     if (!data) {
       const error = new Error("TikTok isn't sending the posts right now. If the TikTok tab shows a puzzle, solve it there.");
       error.limited = true;
@@ -958,6 +964,20 @@
     const list = (data.itemList || []).filter(isItem).map(normalizeItem);
     for (const item of list) items.set(item.id, item);
     return { list, cursor: String(data.cursor || ""), hasMore: !!data.hasMore };
+  }
+
+  /* How many posts the profile says it has, or 0 if that isn't known: from the page's own data or
+     from the posts themselves. */
+  function profilePostCount(uniqueId, list) {
+    try {
+      const data = JSON.parse(document.getElementById("__UNIVERSAL_DATA_FOR_REHYDRATION__")?.textContent || "{}");
+      const info = data.__DEFAULT_SCOPE__?.["webapp.user-detail"]?.userInfo;
+      if (info?.user?.uniqueId?.toLowerCase() === uniqueId.toLowerCase()) {
+        return Number(info.statsV2?.videoCount ?? info.stats?.videoCount) || 0;
+      }
+    } catch (ignored) {}
+    const item = list.find(found => found.authorStatsV2 || found.authorStats);
+    return Number(item?.authorStatsV2?.videoCount ?? item?.authorStats?.videoCount) || 0;
   }
 
   const GALLERY_CSS = [
@@ -1048,24 +1068,42 @@
     tab.addEventListener("resize", () => layoutPosts(list));
     tab.focus();
 
+    /* Waits in whichever of the two tabs runs its timers sooner. Browsers slow a hidden page's
+       timers down to one a minute after a while, and this page is hidden behind the posts tab:
+       with its timers alone the list stopped growing. */
+    const pause = ms => new Promise(resolve => {
+      setTimeout(resolve, ms);
+      if (!tab.closed) tab.setTimeout(resolve, ms);
+    });
     /* The next page is asked for once the end of the list comes within a few screens. */
     const nearEnd = () => end.getBoundingClientRect().top < tab.innerHeight * 3;
     const seen = new Set();
     let photoPosts = 0;
     let cursor = "0";
+    let total = 0;
+    let emptyPages = 0;
     for (let page = 0; ; page++) {
       if (tab.closed) return;
       while (page > 0 && !nearEnd()) {
-        await wait(300);
+        await pause(300);
         if (tab.closed) return;
       }
       let result = null;
       for (let attempt = 0; !result; attempt++) {
         end.textContent = "Loading more posts…";
         try {
-          result = await fetchPostsPage(secUid, cursor, uniqueId);
+          const answer = await fetchPostsPage(secUid, cursor, uniqueId);
+          /* TikTok sometimes sends a page without posts though more follow. It is passed over if
+             it says where to go on, and otherwise asked for again. */
+          const moved = answer.cursor && answer.cursor !== cursor;
+          if (!answer.list.length && answer.hasMore && !(moved && emptyPages < 5)) {
+            throw Object.assign(new Error("TikTok sent an empty page."), { limited: true });
+          }
+          emptyPages = answer.list.length ? 0 : emptyPages + 1;
+          result = answer;
         } catch (error) {
-          if (!error.limited) {
+          /* Any other error gets two more tries. */
+          if (!error.limited && attempt >= 2) {
             end.textContent = "";
             if (!seen.size) throw error;
             status.textContent = seen.size + " posts loaded. " + error.message;
@@ -1077,7 +1115,7 @@
           while (Date.now() < until) {
             if (tab.closed) return;
             end.textContent = error.message + " Trying again in " + Math.ceil((until - Date.now()) / 1000) + " s…";
-            await wait(1000);
+            await pause(1000);
           }
         }
       }
@@ -1089,19 +1127,24 @@
         addPostCard(tab, list, item);
       }
       layoutPosts(list);
-      status.textContent = seen.size + (seen.size === 1 ? " post" : " posts") + " loaded, " + photoPosts +
+      total = total || profilePostCount(uniqueId, result.list);
+      const more = result.hasMore && result.cursor && result.cursor !== cursor;
+      status.textContent = seen.size + (total > seen.size ? " of " + total : "") + (Math.max(total, seen.size) === 1 ? " post" : " posts") +
+        " loaded" + (more ? " (scroll for more)" : "") + ", " + photoPosts +
         (photoPosts === 1 ? " photo post" : " photo posts") + ". Click a photo to enlarge it, then use the arrow keys; hover for buttons.";
-      if (!result.hasMore || !result.cursor || result.cursor === cursor || !result.list.length) break;
+      if (!more) break;
       cursor = result.cursor;
       end.textContent = "";
-      await wait(POSTS_PAUSE);
+      await pause(POSTS_PAUSE);
     }
     delete main.dataset.loading;
-    end.textContent = seen.size ? "That's all the posts." : "This profile has no posts that can be shown.";
+    end.textContent = seen.size && total > seen.size
+      ? "TikTok's list ends here, at " + seen.size + " of " + total + " posts. The others may be private or removed."
+      : seen.size ? "That's all the posts." : "This profile has no posts that can be shown.";
   }
 
-  /* A post's card: one line with its date, how many photos it has, a link to it and a button
-     that downloads it all (the caption shows on hover), then the video or each photo. */
+  /* A post's card: one line with its date, how many photos it has, a link to it and, for several
+     photos, a button that downloads them all (the caption shows on hover), then the video or each photo. */
   function addPostCard(tab, parent, item) {
     const doc = tab.document;
     const id = item.id;
@@ -1134,14 +1177,14 @@
     link.rel = "noopener";
     link.title = "Open the post on TikTok";
     link.textContent = "Post ↗";
-    /* The only download button of a video or single photo. Downloading a whole post repaints the
-       buttons of its photos too. */
-    const all = photos && count === 1
-      ? makeSmallButton("download", "Download photo", () => savePhoto(item, 0), () => "p:" + id + ":0", repaintAll)
-      : photos ? makeSmallButton("stack", "Download all " + count + " photos",
-        onProgress => downloadItem(id, onProgress), () => "a:" + id, repaintAll)
-      : makeSmallButton("download", "Download video", onProgress => downloadItem(id, onProgress), () => "v:" + id, repaintAll);
-    head.append(spacer, link, tabButtons(doc, ".pill{padding:2px}.pill button{width:28px;height:28px}.pill svg{width:16px;height:16px}", [all]));
+    head.append(spacer, link);
+    /* Only for several photos: a video or single photo has its download button on it. Downloading
+       them all repaints the buttons of each photo too. */
+    if (count > 1) {
+      const all = makeSmallButton("stack", "Download all " + count + " photos",
+        onProgress => downloadItem(id, onProgress), () => "a:" + id, repaintAll);
+      head.append(tabButtons(doc, ".pill{padding:2px}.pill button{width:28px;height:28px}.pill svg{width:16px;height:16px}", [all]));
+    }
     const grid = doc.createElement("div");
     grid.className = "grid";
     card.append(head, grid);
@@ -1183,8 +1226,7 @@
     tile.append(element, tabButtons(doc, ".bar{position:absolute;left:8px;top:8px;pointer-events:auto}", [
       makeSmallButton("expand", "Enlarge", enlarge),
       openButton(),
-      /* A single photo is saved with the button at the top of its card. */
-      ...(count > 1 ? [saveButton()] : []),
+      saveButton(),
     ]));
     if (count > 1) {
       const badge = doc.createElement("span");
@@ -1219,6 +1261,7 @@
     tile.view = { item, isVideo: true, urls: sources, cover, buttons: () => [saveButton()] };
     tile.append(element, tabButtons(doc, ".bar{position:absolute;left:8px;top:8px;pointer-events:auto}", [
       makeSmallButton("expand", "Enlarge", () => openViewer(tab, tile)),
+      saveButton(),
     ]));
     if (best) {
       const badge = doc.createElement("span");
@@ -1901,10 +1944,12 @@
   }
 
   /* Taps on our buttons don't reach TikTok, which would pause the video, open it or follow a
-     tile's link. */
+     tile's link. Of the keys only those that press a button stop here: a clicked button keeps the
+     focus, and Esc or the arrow keys must still reach TikTok. */
   function isolateEvents(host) {
     for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "touchstart", "touchend", "click", "dblclick", "contextmenu", "keydown"]) {
       host.addEventListener(type, event => {
+        if (type === "keydown" && event.key !== "Enter" && event.key !== " ") return;
         event.stopPropagation();
         if (type === "click" || type === "dblclick") event.preventDefault();
       });
@@ -2200,18 +2245,22 @@
       }
     };
 
-    let queued = false;
+    /* On the next frame; a busy or hidden page can keep that waiting, so after 100 ms at most. */
+    let queued = 0;
     const queueScan = () => {
       if (queued) return;
-      queued = true;
-      requestAnimationFrame(() => {
-        queued = false;
+      const run = () => {
+        if (!queued) return;
+        clearTimeout(queued);
+        queued = 0;
         try {
           scan();
         } catch (error) {
           console.error(LOG, error);
         }
-      });
+      };
+      requestAnimationFrame(run);
+      queued = setTimeout(run, 100);
     };
     const observer = new MutationObserver(queueScan);
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["id", "href", "data-more-menu-item-id"] });
