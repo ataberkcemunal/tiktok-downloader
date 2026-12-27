@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         TikTok Downloader
-// @version      0.2.28
+// @version      0.3.0
 // @description  Adds a download button to TikTok videos and photo posts that saves the best quality without a watermark.
 // @match        https://www.tiktok.com/*
 // @grant        GM_getValue
@@ -32,7 +32,8 @@
  * On a profile, "All posts" at the end of the row of tabs (Videos, Reposts, Liked) opens a tab with its posts as
  * cards, as in Instagram Downloader: each holds the video, or every photo of a photo post side
  * by side, at full size, with download buttons. More load as the tab is scrolled; a switch
- * shows only photo posts.
+ * shows only photo posts. Clicking a photo (or Enlarge on a video) shows it large, and the arrow
+ * keys lead from there through the photos and the posts.
  *
  * Quality: every video comes in several versions (video.bitrateInfo). TikTok's player and its
  * own Download button use a 540p H.264 one (the Download file also has a watermark and a
@@ -58,7 +59,7 @@
   /* True in Tampermonkey, whether the loader reads this file or the built userscript runs. */
   const AUTO_START = typeof GM_registerMenuCommand === "function";
   /* Set by build.js to the userscript's version. */
-  const VERSION = "0.2.28";
+  const VERSION = "0.3.0";
   const HOST_TAG = "tiktok-downloader";
   const LOG = "[TikTok Downloader]";
   const CODEC_SETTING = "tiktokDownloader.codec";
@@ -762,10 +763,33 @@
     return tab;
   }
 
+  /* Clicking a picture zooms to full size (twice the size for small pictures) keeping the clicked
+     point under the pointer; clicking again fits it. box: the flex box it is centred in;
+     scroller: what scrolls (the box itself in the viewer). */
+  function zoomOnClick(image, box, scroller, fitStyle) {
+    let zoomed = false;
+    image.addEventListener("click", event => {
+      const rect = image.getBoundingClientRect();
+      const ratioX = (event.clientX - rect.left) / rect.width;
+      const ratioY = (event.clientY - rect.top) / rect.height;
+      zoomed = !zoomed;
+      if (!zoomed) {
+        box.style.alignItems = box.style.justifyContent = "center";
+        image.style.cssText = fitStyle;
+        return;
+      }
+      const width = Math.max(image.naturalWidth, rect.width * 2);
+      box.style.alignItems = box.style.justifyContent = "flex-start";
+      image.style.cssText = "flex:none;margin:auto;max-width:none;max-height:none;cursor:zoom-out;width:" + width + "px";
+      const zoomedRect = image.getBoundingClientRect();
+      const origin = box === scroller ? box.getBoundingClientRect() : { left: 0, top: 0 };
+      scroller.scrollLeft = ratioX * zoomedRect.width - (event.clientX - origin.left);
+      scroller.scrollTop = ratioY * zoomedRect.height - (event.clientY - origin.top);
+    });
+  }
+
   /* Shows a picture in the tab, from a downloaded file or, when it couldn't be downloaded, from
-     its address. Clicking zooms to full size (twice the size for small pictures) keeping the
-     clicked point under the pointer; clicking again fits it. Only a downloaded file gets a
-     Download button (and the S key): a picture shown from its address couldn't be downloaded. */
+     its address. Clicking zooms (zoomOnClick). Only a downloaded file gets a Download button (and the S key): a picture shown from its address couldn't be downloaded. */
   function showImage(tab, { blob, url }, namePrefix) {
     if (tab.closed) return;
     const doc = tab.document;
@@ -781,24 +805,7 @@
     image.style.cssText = fitStyle;
     doc.body.append(image);
 
-    let zoomed = false;
-    image.addEventListener("click", event => {
-      const rect = image.getBoundingClientRect();
-      const ratioX = (event.clientX - rect.left) / rect.width;
-      const ratioY = (event.clientY - rect.top) / rect.height;
-      zoomed = !zoomed;
-      if (!zoomed) {
-        doc.body.style.alignItems = doc.body.style.justifyContent = "center";
-        image.style.cssText = fitStyle;
-        return;
-      }
-      const width = Math.max(image.naturalWidth, rect.width * 2);
-      doc.body.style.alignItems = doc.body.style.justifyContent = "flex-start";
-      image.style.cssText = "flex:none;margin:auto;max-width:none;max-height:none;cursor:zoom-out;width:" + width + "px";
-      const zoomedRect = image.getBoundingClientRect();
-      doc.scrollingElement.scrollLeft = ratioX * zoomedRect.width - event.clientX;
-      doc.scrollingElement.scrollTop = ratioY * zoomedRect.height - event.clientY;
-    });
+    zoomOnClick(image, doc.body, doc.scrollingElement, fitStyle);
 
     if (blob) {
       /* The Download button, fixed at the bottom centre so it stays in reach while zoomed. */
@@ -963,7 +970,7 @@
     doc.body.removeAttribute("style");
     doc.body.textContent = "";
     const style = doc.createElement("style");
-    style.textContent = GALLERY_CSS;
+    style.textContent = GALLERY_CSS + VIEWER_CSS;
     doc.head.append(style);
     const main = doc.createElement("main");
     const h1 = doc.createElement("h1");
@@ -982,6 +989,8 @@
     const end = doc.createElement("div");
     end.className = "note";
     main.append(h1, status, filter, list, end);
+    /* While more posts may come; the viewer waits for them at the last one. */
+    main.dataset.loading = "";
     doc.body.append(main);
     tab.addEventListener("resize", () => layoutPosts(list));
     tab.focus();
@@ -1007,6 +1016,7 @@
             end.textContent = "";
             if (!seen.size) throw error;
             status.textContent = seen.size + " posts loaded. " + error.message;
+            delete main.dataset.loading;
             return;
           }
           /* Tried again after a while, counting down. */
@@ -1027,12 +1037,13 @@
       }
       layoutPosts(list);
       status.textContent = seen.size + (seen.size === 1 ? " post" : " posts") + " loaded, " + photoPosts +
-        (photoPosts === 1 ? " photo post" : " photo posts") + ". Click a photo to open it; hover for download buttons.";
+        (photoPosts === 1 ? " photo post" : " photo posts") + ". Click a photo to enlarge it, then use the arrow keys; hover for buttons.";
       if (!result.hasMore || !result.cursor || result.cursor === cursor || !result.list.length) break;
       cursor = result.cursor;
       end.textContent = "";
       await wait(POSTS_PAUSE);
     }
+    delete main.dataset.loading;
     end.textContent = seen.size ? "That's all the posts." : "This profile has no posts that can be shown.";
   }
 
@@ -1108,10 +1119,16 @@
         .then(blob => showImage(opened, { blob }, name))
         .catch(() => showImage(opened, { url: urls[0] }, name));
     };
-    element.addEventListener("click", open);
+    const enlarge = () => openViewer(tab, tile);
+    element.addEventListener("click", enlarge);
+    const saveButton = () => makeSmallButton("download", "Download photo", () => savePhoto(item, index), () => "p:" + item.id + ":" + index, repaintAll);
+    const openButton = () => makeSmallButton("open", "Open in new tab", open);
+    /* What the viewer needs to show this tile; the download button comes first there. */
+    tile.view = { item, urls, buttons: () => [saveButton(), openButton()] };
     tile.append(element, tabButtons(doc, ".bar{position:absolute;left:8px;top:8px;pointer-events:auto}", [
-      makeSmallButton("open", "Open in new tab", open),
-      makeSmallButton("download", "Download photo", () => savePhoto(item, index), () => "p:" + item.id + ":" + index, repaintAll),
+      makeSmallButton("expand", "Enlarge", enlarge),
+      openButton(),
+      saveButton(),
     ]));
     if (count > 1) {
       const badge = doc.createElement("span");
@@ -1141,9 +1158,12 @@
       if (++tried < sources.length) element.src = sources[tried];
     });
     if (best) tile.title = qualityTitle(best);
+    const saveButton = () => makeSmallButton("download", "Download video" + (best ? " · " + qualityTitle(best) : ""),
+      onProgress => downloadItem(item.id, onProgress), () => "v:" + item.id, repaintAll);
+    tile.view = { item, isVideo: true, urls: sources, cover, buttons: () => [saveButton()] };
     tile.append(element, tabButtons(doc, ".bar{position:absolute;left:8px;top:8px;pointer-events:auto}", [
-      makeSmallButton("download", "Download video" + (best ? " · " + qualityTitle(best) : ""),
-        onProgress => downloadItem(item.id, onProgress), () => "v:" + item.id, repaintAll),
+      makeSmallButton("expand", "Enlarge", () => openViewer(tab, tile)),
+      saveButton(),
     ]));
     if (best) {
       const badge = doc.createElement("span");
@@ -1152,6 +1172,281 @@
       tile.append(badge);
     }
     return tile;
+  }
+
+  /* ---------- The viewer of the posts tab ---------- */
+
+  const VIEWER_CSS = [
+    /* The tab is still scrolled from here (scrollIntoView), just not by hand. */
+    "html:has(>body>.viewer){overflow:hidden}",
+    ".viewer{position:fixed;inset:0;box-sizing:border-box;width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;",
+    "background:#0c0c0c;color:#ddd;font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;outline:none;overflow:hidden}",
+    ".viewer[open]{display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr)}",
+    ".viewer-head{display:flex;align-items:center;gap:12px;min-height:34px;padding:10px 14px 10px 18px}",
+    ".viewer-title{flex:none;color:#fff;font-weight:600;white-space:nowrap}",
+    ".viewer-count{flex:none;padding:1px 8px;border-radius:999px;background:rgba(138,180,248,.18);color:#a8c7fa;font-size:12px;font-weight:600}",
+    ".viewer-text{flex:1;min-width:0;color:#999;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    ".viewer-head a{flex:none;color:#8ab4f8;text-decoration:none}",
+    ".viewer-head a:hover{text-decoration:underline}",
+    ".viewer [hidden]{display:none!important}",
+    ".viewer-stage{grid-area:2/1;display:flex;align-items:center;justify-content:center;min-height:0;overflow:auto;overscroll-behavior:contain}",
+    ".viewer-stage img,.viewer-stage video{display:block;max-width:100%;max-height:100%;object-fit:contain}",
+    /* TikTok's videos can be small; they fill the height as on TikTok. */
+    ".viewer-stage video{height:100%}",
+    ".viewer-foot{display:flex;justify-content:center;min-height:40px;padding:12px}",
+    ".viewer button{all:unset;box-sizing:border-box;flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:50%;color:#fff;cursor:pointer}",
+    ".viewer button:hover{background:rgba(255,255,255,.16)}",
+    ".viewer button:focus-visible{outline:2px solid #fff;outline-offset:2px}",
+    ".viewer svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
+    ".viewer .viewer-nav{grid-area:2/1;align-self:center;z-index:1;width:44px;height:44px;margin:0 14px;background:rgba(40,40,40,.7)}",
+    ".viewer .viewer-nav:hover{background:rgba(80,80,80,.85)}",
+    ".viewer-note{grid-area:2/1;place-self:end center;z-index:1;margin:0 16px 12px;padding:6px 14px;border-radius:999px;background:rgba(0,0,0,.72);color:#fff;pointer-events:none}",
+  ].join("");
+
+  /* Where a move leads: the tile's index, or -1 if there is none. groups: the post each tile
+     belongs to, in order; move: "next" and "previous" for one photo or video on or back,
+     "nextGroup" and "previousGroup" for the first one of the post after or before. */
+  function viewerTarget(groups, at, move) {
+    if (move === "next") return at + 1 < groups.length ? at + 1 : -1;
+    if (move === "previous") return at - 1;
+    if (move === "nextGroup") return groups.findIndex((group, index) => index > at && group !== groups[at]);
+    const last = groups.indexOf(groups[at]) - 1;
+    return last < 0 ? -1 : groups.indexOf(groups[last]);
+  }
+
+  const VIEWER_KEYS = { ArrowRight: "next", ArrowLeft: "previous", ArrowDown: "nextGroup", ArrowUp: "previousGroup" };
+
+  /* Shows a tile's photo or video over the tab, large, as in Instagram Downloader. The arrow keys
+     and the buttons at the sides lead through every tile (those the filter hides are skipped),
+     and the tab scrolls along behind, which also makes it load more posts. */
+  function openViewer(tab, firstTile) {
+    const doc = tab.document;
+    if (doc.querySelector(".viewer")) return;
+    const main = doc.querySelector("main");
+    for (const playing of main.querySelectorAll("video")) playing.pause();
+    /* Closing a dialog gives the focus back to the button that opened it: wanted only when the
+       keyboard was used. */
+    const expandOf = item => item.querySelector(HOST_TAG)?.shadowRoot?.querySelector("button");
+    const opener = expandOf(firstTile);
+    const keyboardOpen = opener?.matches(":focus-visible");
+    if (!keyboardOpen) opener?.blur();
+
+    const make = (tag, className) => {
+      const element = doc.createElement(tag);
+      element.className = className;
+      return element;
+    };
+    const makeNav = (className, iconName, label, action) => {
+      const button = makeSmallButton(iconName, label, action);
+      button.className = className;
+      return button;
+    };
+    const viewer = make("dialog", "viewer");
+    viewer.setAttribute("aria-label", "Viewer");
+    viewer.tabIndex = -1;
+    const head = make("div", "viewer-head");
+    const title = make("span", "viewer-title");
+    const count = make("span", "viewer-count");
+    const text = make("span", "viewer-text");
+    const link = make("a", "");
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "Open on TikTok ↗";
+    head.append(title, count, text, link, makeNav("", "close", "Close (Esc)", () => close()));
+    const stage = make("div", "viewer-stage");
+    const previous = makeNav("viewer-nav", "previous", "Previous (←), previous post (↑)", () => go("previous"));
+    const next = makeNav("viewer-nav", "next", "Next (→), next post (↓)", () => go("next"));
+    previous.style.justifySelf = "start";
+    next.style.justifySelf = "end";
+    const note = make("div", "viewer-note");
+    note.setAttribute("role", "status");
+    const foot = make("div", "viewer-foot");
+    viewer.append(head, stage, previous, next, note, foot);
+
+    let tile = null;
+    let video = null;
+    let buttons = [];
+    /* A move past the last tile while the tab still loads: made once there is a tile. */
+    let waiting = null;
+    /* The sound chosen on one video holds for the next ones. */
+    let sound = { volume: 1, muted: false };
+
+    const groupOf = item => item.closest("article");
+    let tiles, groups;
+    const indexTiles = () => {
+      tiles = [...main.querySelectorAll(".tile")].filter(item => item.getClientRects().length);
+      groups = tiles.map(groupOf);
+    };
+    indexTiles();
+    const targetOf = move => tiles[viewerTarget(groups, tiles.indexOf(tile), move)] || null;
+    const say = message => {
+      note.textContent = message;
+      note.hidden = !message;
+    };
+    /* The tab's own line says why when TikTok makes it wait. */
+    const sayLoading = () => say(main.querySelector(".note").textContent || "Loading more posts…");
+
+    /* The parts that change as the tab goes on loading. */
+    const updateNav = () => {
+      previous.hidden = !targetOf("previous");
+      next.hidden = !targetOf("next") && !("loading" in main.dataset);
+    };
+
+    const stopVideo = () => {
+      if (!video) return;
+      const old = video;
+      video = null;
+      old.pause();
+      old.removeAttribute("src");
+      old.load();
+    };
+
+    /* Loads the first of the addresses that works. */
+    const load = (element, urls, onFail) => {
+      let tried = 0;
+      element.addEventListener("error", () => {
+        if (!element.isConnected || !element.hasAttribute("src")) return;
+        if (++tried < urls.length) {
+          element.src = urls[tried];
+          if (element === video) element.play().catch(() => {});
+        } else onFail();
+      });
+      if (urls[0]) element.src = urls[0];
+      else onFail();
+    };
+
+    const show = item => {
+      stopVideo();
+      waiting = null;
+      tile = item;
+      const { view } = tile;
+      say("");
+      stage.style.cssText = "";
+      stage.scrollTo(0, 0);
+      if (view.isVideo) {
+        const player = doc.createElement("video");
+        video = player;
+        player.controls = true;
+        player.playsInline = true;
+        if (view.cover) player.poster = view.cover;
+        player.volume = sound.volume;
+        player.muted = sound.muted;
+        player.addEventListener("volumechange", () => { sound = { volume: player.volume, muted: player.muted }; });
+        stage.replaceChildren(player);
+        load(player, view.urls, () => say("This video can't be played here, but it can still be downloaded."));
+        player.play().catch(() => {});
+      } else {
+        const image = doc.createElement("img");
+        image.alt = view.item.desc || "Photo";
+        image.style.cssText = "cursor:zoom-in";
+        zoomOnClick(image, stage, stage, "cursor:zoom-in");
+        stage.replaceChildren(image);
+        load(image, view.urls, () => say("This photo couldn't be loaded."));
+      }
+
+      const hadFocus = foot.contains(doc.activeElement);
+      buttons = view.buttons();
+      foot.replaceChildren(tabButtons(doc, "", buttons));
+
+      const group = groupOf(tile);
+      const siblings = [...group.querySelectorAll(".tile")];
+      title.textContent = group.querySelector(".date").textContent;
+      title.title = group.querySelector(".date").title;
+      count.textContent = siblings.indexOf(tile) + 1 + " / " + siblings.length;
+      count.hidden = siblings.length < 2;
+      text.textContent = text.title = view.item.desc || "";
+      link.href = group.querySelector(".post-head a").href;
+      updateNav();
+      if (hadFocus || doc.activeElement?.hidden) viewer.focus();
+      tile.scrollIntoView({ block: "center" });
+      for (const move of ["next", "previous"]) {
+        const near = targetOf(move)?.view;
+        const picture = near && (near.isVideo ? near.cover : near.urls[0]);
+        if (picture) new tab.Image().src = picture;
+      }
+    };
+
+    const go = move => {
+      const target = targetOf(move);
+      if (target) show(target);
+      else if ("loading" in main.dataset && move.startsWith("next")) {
+        waiting = move;
+        /* From an earlier photo of the last post, its end may still be off the screen. */
+        tiles[tiles.length - 1]?.scrollIntoView({ block: "center" });
+        sayLoading();
+      }
+    };
+
+    const onKeyDown = event => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      if (key === " ") {
+        if (event.composedPath()[0].matches?.("button, a")) return;
+        if (video && !event.repeat) {
+          if (video.paused) video.play().catch(() => {});
+          else video.pause();
+        }
+      } else if (VIEWER_KEYS[key]) go(VIEWER_KEYS[key]);
+      else if (key === "Escape") {
+        /* In full screen the browser leaves full screen first. */
+        if (doc.fullscreenElement) return;
+        close();
+      } else if (key === "s") {
+        /* Presses the button, so it shows progress as if clicked. */
+        if (!event.repeat) buttons[0].click();
+      } else if (!["PageUp", "PageDown", "Home", "End"].includes(key)) return;
+      /* Neither the tab behind nor the video's own controls act on these keys. */
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    tab.addEventListener("keydown", onKeyDown, true);
+
+    /* A click on a button leaves the focus where it was, so Space still plays the video. */
+    viewer.addEventListener("mousedown", event => {
+      if (event.composedPath()[0].closest?.("button")) event.preventDefault();
+    });
+    stage.addEventListener("click", event => {
+      if (event.target === stage) close();
+    });
+
+    const observer = new tab.MutationObserver(() => {
+      indexTiles();
+      if (waiting && targetOf(waiting)) {
+        go(waiting);
+        return;
+      }
+      if (waiting && "loading" in main.dataset) sayLoading();
+      else if (waiting) {
+        waiting = null;
+        say("");
+      }
+      updateNav();
+    });
+    observer.observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-loading"] });
+
+    /* All at once: the dialog's own close event can come late, and until then the viewer would
+       stay in the page and keep the next one from opening. */
+    const close = () => {
+      if (!viewer.isConnected) return;
+      stopVideo();
+      observer.disconnect();
+      tab.removeEventListener("keydown", onKeyDown, true);
+      viewer.close();
+      viewer.remove();
+      tile.scrollIntoView({ block: "nearest" });
+      if (keyboardOpen) expandOf(tile)?.focus({ preventScroll: true });
+    };
+    viewer.addEventListener("cancel", event => {
+      event.preventDefault();
+      close();
+    });
+    viewer.addEventListener("close", close);
+
+    doc.body.append(viewer);
+    viewer.showModal();
+    /* Or the first button would have the focus, and Space would press it. */
+    viewer.focus();
+    show(firstTile);
   }
 
   /* Lays the cards out on the grid: as many columns as fit, and each card as wide as its photos,
@@ -1207,6 +1502,10 @@
 
   const ICONS = {
     download: ["M12 3.5v11", "m7.5 10.5 4.5 4.5 4.5-4.5", "M4 16.5v2A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5v-2"],
+    expand: ["M14 4h6v6", "m20 4-7 7", "M10 20H4v-6", "m4 20 7-7"],
+    previous: ["m15 4.5-7.5 7.5 7.5 7.5"],
+    next: ["m9 4.5 7.5 7.5-7.5 7.5"],
+    close: ["m5.5 5.5 13 13", "m18.5 5.5-13 13"],
     /* An arrow out of a box: open in a new tab. */
     open: ["M11 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V13", "M14.5 3.5h6v6", "m20.5 3.5-9 9"],
     /* Two photos, one behind the other: every photo of a post. */

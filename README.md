@@ -26,6 +26,16 @@ Files follow the pattern `username (Display Name) - caption - id`.
 
 Select **All posts** at the end of the profile tabs. Scroll to load more posts.
 Each card links to the original post and shows its video or photos with download controls.
+Click a photo, or **Enlarge** on a video, to view it large. Then use these keys:
+
+| Key | Action |
+| --- | --- |
+| `←` `→` | Previous or next photo or video |
+| `↑` `↓` | Previous or next post |
+| `Space` | Play or pause the video |
+| `S` | Download |
+| `Esc` | Close |
+
 Select **Only photo posts** to hide videos.
 
 If TikTok pauses loading and shows a puzzle, solve it on the TikTok page.
