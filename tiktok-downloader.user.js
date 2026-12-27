@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         TikTok Downloader
-// @version      0.5.0
+// @version      0.5.1
 // @description  Adds a download button to TikTok videos and photo posts that saves the best quality without a watermark.
 // @match        https://www.tiktok.com/*
 // @grant        GM_getValue
@@ -59,7 +59,7 @@
   /* True in Tampermonkey, whether the loader reads this file or the built userscript runs. */
   const AUTO_START = typeof GM_registerMenuCommand === "function";
   /* Set by build.js to the userscript's version. */
-  const VERSION = "0.5.0";
+  const VERSION = "0.5.1";
   const HOST_TAG = "tiktok-downloader";
   const LOG = "[TikTok Downloader]";
   const CODEC_SETTING = "tiktokDownloader.codec";
@@ -69,9 +69,11 @@
 
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-  /* Text made safe for a file name: no characters file systems refuse, at most `max` characters. */
+  /* Text made safe for a file name: no characters file systems refuse, at most `max` characters,
+     not cut in the middle of an emoji. */
   const cleanName = (text, max = 60) =>
-    (text || "").replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").replace(/#\S+/g, "").replace(/\s+/g, " ").trim().slice(0, max).trim();
+    (text || "").replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").replace(/#\S+/g, "").replace(/\s+/g, " ").trim().slice(0, max)
+      .replace(/[\ud800-\udbff]$/, "").trim();
 
   const extensionOf = type =>
     ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic", "video/mp4": "mp4" })[type] || "";
@@ -140,7 +142,7 @@
     const pageFetch = page.fetch;
     page.fetch = function (input) {
       const result = pageFetch.apply(this, arguments);
-      const url = typeof input === "string" ? input : input?.url;
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url;
       if (isApiUrl(url)) {
         rememberApiUrl(url);
         result.then(response => response.clone().text()).then(collectText).catch(() => {});
@@ -285,11 +287,16 @@
 
   /* Buttons that show a check mark, painted again once the saved downloads have been read. */
   const paintable = new Set();
-  const repaintAll = () => {
+  /* Forgets the buttons no longer in the page or whose tab was closed, which would otherwise be
+     kept in memory. */
+  const dropGone = () => {
     for (const button of paintable) {
-      if (button.isConnected === false && button.painted) paintable.delete(button);
-      else button.repaint?.();
+      if (button.painted && (!button.isConnected || button.ownerDocument?.defaultView === null)) paintable.delete(button);
     }
+  };
+  const repaintAll = () => {
+    dropGone();
+    for (const button of paintable) button.repaint?.();
   };
 
   const request = r => new Promise((resolve, reject) => {
@@ -594,7 +601,9 @@
     saveBlob(blob, fileBase(item) + " - " + String(index + 1).padStart(width, "0") + "." + (extensionOf(blob.type) || "jpg"));
   }
 
-  /* Every photo is remembered on its own too, so each one's button turns pink. */
+  /* Every photo is remembered on its own too, so each one's button turns pink. Returns the key to
+     remember the whole by, as downloadItem and downloadShownPhoto do: what a post is may only be
+     known once its details have been looked up. */
   async function downloadPhotos(item, onProgress) {
     const images = item.imagePost.images;
     for (let index = 0; index < images.length; index++) {
@@ -604,16 +613,19 @@
       /* Browsers drop downloads started too close together. */
       if (index < images.length - 1) await wait(250);
     }
+    return "a:" + item.id;
   }
 
-  async function downloadItem(id, onProgress) {
+  /* doc: the page whose button was clicked, where a message is shown. */
+  async function downloadItem(id, onProgress, doc = document) {
     const item = await itemFor(id);
     if (isPhotoPost(item)) return downloadPhotos(item, onProgress);
     const { blob, variant, best } = await downloadBestVideo(item, onProgress);
     saveBlob(blob, fileBase(item) + ".mp4");
     if (best && variant.width * variant.height < best.width * best.height) {
-      toast("Saved " + qualityLabel(variant) + ": the " + qualityLabel(best) + " version couldn't be downloaded.");
+      toast("Saved " + qualityLabel(variant) + ": the " + qualityLabel(best) + " version couldn't be downloaded.", doc);
     }
+    return "v:" + item.id;
   }
 
   /* ---------- One photo, profile picture ---------- */
@@ -673,6 +685,7 @@
     const index = shownPhotoIndex(item, scope);
     if (index < 0 || !images[index]) throw new Error("Couldn't tell which photo is showing.");
     await savePhoto(item, index);
+    return "p:" + item.id + ":" + index;
   }
 
   /* The addresses of a profile's picture (avatarLarger, 1080 at most): from a video of theirs
@@ -725,7 +738,7 @@
       if (!url) throw new Error("Couldn't find this profile's picture.");
       blob = await fetchChecked(url, { kind: "image" });
     }
-    saveBlob(blob, profilePictureName(uniqueId, avatar) + "." + (extensionOf(blob.type) || "jpg"));
+    saveBlob(blob, profilePictureName(uniqueId) + "." + (extensionOf(blob.type) || "jpg"));
   }
 
   /* Opens the profile's picture in a new tab of ours, as Instagram Downloader does, rather than
@@ -881,7 +894,7 @@
       doc.addEventListener("keydown", event => {
         if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === "s") {
           event.preventDefault();
-          button.click();
+          if (!event.repeat) button.click();
         }
       });
     }
@@ -1182,7 +1195,7 @@
        them all repaints the buttons of each photo too. */
     if (count > 1) {
       const all = makeSmallButton("stack", "Download all " + count + " photos",
-        onProgress => downloadItem(id, onProgress), () => "a:" + id, repaintAll);
+        onProgress => downloadItem(id, onProgress, doc), () => "a:" + id, repaintAll);
       head.append(tabButtons(doc, ".pill{padding:2px}.pill button{width:28px;height:28px}.pill svg{width:16px;height:16px}", [all]));
     }
     const grid = doc.createElement("div");
@@ -1257,7 +1270,7 @@
     });
     if (best) tile.title = qualityTitle(best);
     const saveButton = () => makeSmallButton("download", "Download video" + (best ? " · " + qualityTitle(best) : ""),
-      onProgress => downloadItem(item.id, onProgress), () => "v:" + item.id, repaintAll);
+      onProgress => downloadItem(item.id, onProgress, doc), () => "v:" + item.id, repaintAll);
     tile.view = { item, isVideo: true, urls: sources, cover, buttons: () => [saveButton()] };
     tile.append(element, tabButtons(doc, ".bar{position:absolute;left:8px;top:8px;pointer-events:auto}", [
       makeSmallButton("expand", "Enlarge", () => openViewer(tab, tile)),
@@ -1863,10 +1876,14 @@
      (when the action reports it), then a check mark; an error is shown. An action that returns
      nothing (opening a tab) runs inside the click, so pop-up blockers allow it. A button with a
      key (doneKey, a function, since a photo post's key changes with the photo showing) turns
-     pink once that has been downloaded, and still downloads it again when clicked.
+     pink once that has been downloaded, and still downloads it again when clicked. An action that
+     gives back a key is remembered by that one: it knows what was saved.
      button.repaint() shows the right icon and title for its key. */
   function wireButton(button, iconName, action, after, doneKey) {
     const setIcon = name => button.replaceChildren(icon(name));
+    let doneTimer = 0;
+    /* A button in a tab of ours reports there: the TikTok page is behind it. */
+    const report = message => (button.ownerDocument?.defaultView || window).alert(message);
     if (doneKey) paintable.add(button);
     button.repaint = () => {
       button.painted = true;
@@ -1880,7 +1897,7 @@
       button.setAttribute("aria-label", button.title);
     };
     button.addEventListener("click", () => {
-      if (button.classList.contains("busy")) return;
+      if (button.classList.contains("busy") || button.querySelector(".percent")) return;
       const key = doneKey?.();
       const onProgress = fraction => {
         const text = document.createElement("span");
@@ -1894,22 +1911,23 @@
         result = action(onProgress);
       } catch (error) {
         console.error(LOG, error);
-        alert(error?.message || "Something went wrong.");
+        report(error?.message || "Something went wrong.");
         return;
       }
       if (!(result instanceof Promise)) return;
+      clearTimeout(doneTimer);
       button.classList.add("busy");
       setIcon("busy");
       result.then(
-        () => {
+        saved => {
           /* Remembered, then painted at once, so the check mark already shows in pink. */
-          markDownloaded(key);
+          markDownloaded(typeof saved === "string" ? saved : key);
           button.classList.remove("busy");
           button.replaceChildren();
           button.repaint();
           setIcon(Array.isArray(ICONS[iconName]) ? "done" : "doneSolid");
           after?.();
-          setTimeout(() => {
+          doneTimer = setTimeout(() => {
             button.replaceChildren();
             button.repaint();
           }, 1500);
@@ -1919,7 +1937,7 @@
           button.replaceChildren();
           button.repaint();
           console.error(LOG, error);
-          alert(error?.message || "Download failed.");
+          report(error?.message || "Download failed.");
         });
     });
   }
@@ -2243,6 +2261,7 @@
         if (!host.isConnected) hosts.delete(host);
         else host.refresh();
       }
+      dropGone();
     };
 
     /* On the next frame; a busy or hidden page can keep that waiting, so after 100 ms at most. */
@@ -2284,12 +2303,12 @@
     };
   }
 
-  function toast(message) {
-    const note = document.createElement("div");
+  function toast(message, doc = document) {
+    const note = doc.createElement("div");
     note.textContent = message;
     note.style.cssText = "position:fixed;left:50%;bottom:32px;transform:translateX(-50%);z-index:2147483647;padding:10px 16px;" +
       "border-radius:999px;background:rgba(22,22,22,.85);color:#fff;font:14px -apple-system,sans-serif;pointer-events:none";
-    document.documentElement.append(note);
+    doc.documentElement.append(note);
     setTimeout(() => note.remove(), 2500);
   }
 
@@ -2396,6 +2415,8 @@
 
     const host = document.createElement(HOST_TAG);
     host.dataset.panel = "";
+    /* What had the focus gets it back when the panel closes. */
+    const opener = document.activeElement;
     host.style.setProperty("--accent", site.accent);
     host.style.setProperty("--accent-bg", site.accentBg);
     const root = host.attachShadow({ mode: "open" });
@@ -2404,6 +2425,7 @@
     const panel = document.createElement("div");
     panel.className = "panel";
     panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
     panel.setAttribute("aria-label", site.title);
     const header = document.createElement("header");
     const title = document.createElement("h2");
@@ -2413,6 +2435,7 @@
     const search = document.createElement("input");
     search.type = "search";
     search.placeholder = "Search by account, caption or kind";
+    search.setAttribute("aria-label", search.placeholder);
     const close = document.createElement("button");
     close.className = "close";
     close.title = "Close (Esc)";
@@ -2516,9 +2539,12 @@
       remove.addEventListener("click", () => {
         for (const key of line.keys) forgetDownload(key);
         lines.splice(lines.indexOf(line), 1);
+        const index = [...list.querySelectorAll(".remove")].indexOf(remove);
         row.remove();
         const found = matching().length;
         count.textContent = found === lines.length ? lines.length + "" : found + " of " + lines.length;
+        const left = list.querySelectorAll(".remove");
+        (left[Math.min(index, left.length - 1)] || search).focus({ preventScroll: true });
       });
       row.append(remove);
       return row;
@@ -2527,8 +2553,19 @@
     const shut = () => {
       host.remove();
       document.removeEventListener("keydown", onKey, true);
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
     const onKey = event => {
+      /* Tab stays within the panel. */
+      if (event.key === "Tab") {
+        const stops = [...root.querySelectorAll("input, button, a[href]")];
+        const first = stops[0];
+        const last = stops[stops.length - 1];
+        if (!root.activeElement || root.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
