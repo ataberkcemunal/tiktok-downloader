@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         TikTok Downloader
-// @version      0.3.0
+// @version      0.3.1
 // @description  Adds a download button to TikTok videos and photo posts that saves the best quality without a watermark.
 // @match        https://www.tiktok.com/*
 // @grant        GM_getValue
@@ -59,7 +59,7 @@
   /* True in Tampermonkey, whether the loader reads this file or the built userscript runs. */
   const AUTO_START = typeof GM_registerMenuCommand === "function";
   /* Set by build.js to the userscript's version. */
-  const VERSION = "0.3.0";
+  const VERSION = "0.3.1";
   const HOST_TAG = "tiktok-downloader";
   const LOG = "[TikTok Downloader]";
   const CODEC_SETTING = "tiktokDownloader.codec";
@@ -2001,14 +2001,17 @@
       for (const share of document.querySelectorAll('[data-e2e="share-icon"]')) {
         /* Inside an entry the id comes from the entry. The row beside the For You feed belongs
            to the entry on screen; its own "more" menu names that post, which also works for
-           photo posts (they have no player to read the id from). */
+           photo posts (they have no player to read the id from). The full-window viewer some
+           visitors get from a grid (December 2026) has no entries and no such menu: there the
+           address names the post. */
         const inside = share.closest(ENTRY);
         const chrome = inside ? null : share.closest('[data-e2e="anchoring-chrome-host"]');
         const fromMenu = chrome?.querySelector("[data-more-menu-item-id]")?.dataset.moreMenuItemId;
+        const fromAddress = inside ? null : location.pathname.match(/\/(?:video|photo)\/(\d{8,})/)?.[1];
         const entry = inside || entryOnScreen();
         const column = share.parentElement?.parentElement;
-        if (!column || !entry && !fromMenu) continue;
-        const id = /^\d{8,}$/.test(fromMenu || "") ? fromMenu : idOfEntry(entry);
+        if (!column || !entry && !fromMenu && !fromAddress) continue;
+        const id = /^\d{8,}$/.test(fromMenu || "") ? fromMenu : fromAddress || idOfEntry(entry);
         const existing = column.querySelector(":scope > " + HOST_TAG);
         if (existing && existing.dataset.id === id) continue;
         existing?.remove();
