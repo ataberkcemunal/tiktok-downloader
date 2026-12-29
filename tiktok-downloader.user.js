@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         TikTok Downloader
-// @version      0.5.1
+// @version      0.5.2
 // @description  Adds a download button to TikTok videos and photo posts that saves the best quality without a watermark.
 // @match        https://www.tiktok.com/*
 // @grant        GM_getValue
@@ -59,7 +59,7 @@
   /* True in Tampermonkey, whether the loader reads this file or the built userscript runs. */
   const AUTO_START = typeof GM_registerMenuCommand === "function";
   /* Set by build.js to the userscript's version. */
-  const VERSION = "0.5.1";
+  const VERSION = "0.5.2";
   const HOST_TAG = "tiktok-downloader";
   const LOG = "[TikTok Downloader]";
   const CODEC_SETTING = "tiktokDownloader.codec";
@@ -1325,6 +1325,19 @@
     return last < 0 ? -1 : groups.indexOf(groups[last]);
   }
 
+  /* The tiles in the order they are seen: row by row, left to right, each post's own together. The
+     posts' dense grid moves small cards up into gaps, so the page's own order can differ. */
+  function tilesAsSeen(tiles, groupOf) {
+    const boxes = new Map();
+    for (const tile of tiles) {
+      const group = groupOf(tile);
+      if (!boxes.has(group)) boxes.set(group, group.getBoundingClientRect());
+    }
+    const boxOf = tile => boxes.get(groupOf(tile));
+    return [...tiles].sort((a, b) =>
+      Math.round(boxOf(a).top) - Math.round(boxOf(b).top) || boxOf(a).left - boxOf(b).left);
+  }
+
   const VIEWER_KEYS = { ArrowRight: "next", ArrowLeft: "previous", ArrowDown: "nextGroup", ArrowUp: "previousGroup" };
 
   /* Shows a tile's photo or video over the tab, large, as in Instagram Downloader. The arrow keys
@@ -1385,10 +1398,16 @@
     const groupOf = item => item.closest("article");
     let tiles, groups;
     const indexTiles = () => {
-      tiles = [...main.querySelectorAll(".tile")].filter(item => item.getClientRects().length);
+      tiles = tilesAsSeen([...main.querySelectorAll(".tile")].filter(item => item.getClientRects().length), groupOf);
       groups = tiles.map(groupOf);
     };
     indexTiles();
+    /* Another width lays the posts out anew; the gallery's own listener, added earlier, runs first. */
+    const onResize = () => {
+      indexTiles();
+      updateNav();
+    };
+    tab.addEventListener("resize", onResize);
     const targetOf = move => tiles[viewerTarget(groups, tiles.indexOf(tile), move)] || null;
     const say = message => {
       note.textContent = message;
@@ -1542,6 +1561,7 @@
       stopVideo();
       observer.disconnect();
       tab.removeEventListener("keydown", onKeyDown, true);
+      tab.removeEventListener("resize", onResize);
       viewer.close();
       viewer.remove();
       tile.scrollIntoView({ block: "nearest" });
