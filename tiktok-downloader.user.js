@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         TikTok Downloader
-// @version      0.5.2
+// @version      0.5.3
 // @description  Adds a download button to TikTok videos and photo posts that saves the best quality without a watermark.
 // @match        https://www.tiktok.com/*
 // @grant        GM_getValue
@@ -59,7 +59,7 @@
   /* True in Tampermonkey, whether the loader reads this file or the built userscript runs. */
   const AUTO_START = typeof GM_registerMenuCommand === "function";
   /* Set by build.js to the userscript's version. */
-  const VERSION = "0.5.2";
+  const VERSION = "0.5.3";
   const HOST_TAG = "tiktok-downloader";
   const LOG = "[TikTok Downloader]";
   const CODEC_SETTING = "tiktokDownloader.codec";
@@ -761,6 +761,17 @@
 
   /* ---------- Opening in a tab ---------- */
 
+  /* What a page or tab of ours does with a key, called before anything else sees it. Extensions
+     that enlarge pictures under the pointer (PhotoShow) keep Esc to themselves while it is over
+     one, with a listener on the window added as the page finishes loading. Listeners there run in
+     the order they were added, so ours is added as soon as the page starts or the tab opens. */
+  const keyHandlers = new WeakMap();
+  function catchKeys(tab) {
+    if (keyHandlers.has(tab)) return;
+    keyHandlers.set(tab, null);
+    tab.addEventListener("keydown", event => keyHandlers.get(tab)?.(event), true);
+  }
+
   /* A tab can be opened from another tab of ours (from) as well: the click is in that one. */
   function openLoadingTab(from = window) {
     const tab = from.open("about:blank", "_blank");
@@ -768,6 +779,7 @@
       from.alert("Allow pop-ups for tiktok.com to open pictures in a new tab.");
       return null;
     }
+    catchKeys(tab);
     tab.document.title = "Loading…";
     tab.document.body.style.cssText =
       "margin:0;min-height:100vh;background:#111;color:#888;font:14px -apple-system,sans-serif;" +
@@ -874,7 +886,8 @@
     makeZoomable(image, doc.body, doc.scrollingElement, fitStyle);
 
     /* Esc goes back: closing the tab shows the one it was opened from. */
-    doc.addEventListener("keydown", event => {
+    catchKeys(tab);
+    keyHandlers.set(tab, event => {
       if (event.key === "Escape" && !doc.fullscreenElement) tab.close();
     });
 
@@ -1529,7 +1542,8 @@
       event.preventDefault();
       event.stopPropagation();
     };
-    tab.addEventListener("keydown", onKeyDown, true);
+    catchKeys(tab);
+    keyHandlers.set(tab, onKeyDown);
 
     /* A click on a button leaves the focus where it was, so Space still plays the video. */
     viewer.addEventListener("mousedown", event => {
@@ -1560,7 +1574,7 @@
       if (!viewer.isConnected) return;
       stopVideo();
       observer.disconnect();
-      tab.removeEventListener("keydown", onKeyDown, true);
+      keyHandlers.set(tab, null);
       tab.removeEventListener("resize", onResize);
       viewer.close();
       viewer.remove();
