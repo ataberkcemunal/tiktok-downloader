@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         TikTok Downloader
-// @version      0.5.3
+// @version      0.5.4
 // @description  Adds a download button to TikTok videos and photo posts that saves the best quality without a watermark.
+// @icon         data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2048%2048'%3E%3Crect%20width='48'%20height='48'%20rx='13'%20fill='%23010101'/%3E%3Cg%20fill='none'%20stroke='%2325f4ee'%20stroke-width='3.4'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M24%2010v18M16.5%2021l7.5%207.5%207.5-7.5'/%3E%3Cpath%20stroke='%23fe2c55'%20d='M11.5%2030v2.5a5.5%205.5%200%200%200%205.5%205.5h14a5.5%205.5%200%200%200%205.5-5.5V30'/%3E%3C/g%3E%3C/svg%3E
 // @match        https://www.tiktok.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -59,7 +60,7 @@
   /* True in Tampermonkey, whether the loader reads this file or the built userscript runs. */
   const AUTO_START = typeof GM_registerMenuCommand === "function";
   /* Set by build.js to the userscript's version. */
-  const VERSION = "0.5.3";
+  const VERSION = "0.5.4";
   const HOST_TAG = "tiktok-downloader";
   const LOG = "[TikTok Downloader]";
   const CODEC_SETTING = "tiktokDownloader.codec";
@@ -788,6 +789,24 @@
     return tab;
   }
 
+  /* The photo of the viewer, drawn on a canvas. Extensions that enlarge the picture under the
+     pointer (PhotoShow) keep Esc to themselves while it is over an <img>, and can be listening
+     before this script; they leave a canvas alone. The image stays inside it, unseen, for its
+     load and error events. */
+  function photoCanvas(image) {
+    const canvas = image.ownerDocument.createElement("canvas");
+    canvas.width = canvas.height = 0;
+    canvas.setAttribute("role", "img");
+    canvas.setAttribute("aria-label", image.alt);
+    canvas.append(image);
+    image.addEventListener("load", () => {
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      canvas.getContext("2d").drawImage(image, 0, 0);
+    });
+    return canvas;
+  }
+
   /* Click: zooms to full size (twice the size for small photos), or fits the photo again. Wheel or
      trackpad pinch: zooms in and out, down to the fitted size. Both keep the point under the
      pointer in place. A zoomed photo is moved by dragging it. box: the flex container holding the
@@ -798,6 +817,8 @@
     return Math.exp(-Math.max(-120, Math.min(120, pixels)) * (event.ctrlKey ? 0.01 : 0.002));
   };
   function makeZoomable(image, box, scroller, fitStyle) {
+    /* A canvas has the photo's own size as its width. */
+    const fullWidth = () => image.naturalWidth ?? image.width;
     /* The width when fitted; 0 while it is fitted. */
     let fitWidth = 0;
     let drag = null;
@@ -828,16 +849,16 @@
         return;
       }
       if (fitWidth) fit();
-      else zoomTo(Math.max(image.naturalWidth, image.getBoundingClientRect().width * 2), event);
+      else zoomTo(Math.max(fullWidth(), image.getBoundingClientRect().width * 2), event);
     });
     image.addEventListener("wheel", event => {
       /* Sideways scrolling still moves a zoomed photo. */
       if (!event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
       event.preventDefault();
       const now = image.getBoundingClientRect().width;
-      if (!now || !image.naturalWidth) return;
+      if (!now || !fullWidth()) return;
       const smallest = fitWidth || now;
-      const width = Math.min(now * zoomFactor(event), Math.max(image.naturalWidth, smallest) * 4);
+      const width = Math.min(now * zoomFactor(event), Math.max(fullWidth(), smallest) * 4);
       if (width > smallest * 1.01) zoomTo(width, event);
       else if (fitWidth) fit();
     }, { passive: false });
@@ -1314,7 +1335,7 @@
     ".viewer-head a:hover{text-decoration:underline}",
     ".viewer [hidden]{display:none!important}",
     ".viewer-stage{grid-area:2/1;display:flex;align-items:center;justify-content:center;min-height:0;overflow:auto;overscroll-behavior:contain}",
-    ".viewer-stage img,.viewer-stage video{display:block;max-width:100%;max-height:100%;object-fit:contain}",
+    ".viewer-stage canvas,.viewer-stage video{display:block;max-width:100%;max-height:100%;object-fit:contain}",
     /* TikTok's videos can be small; they fill the height as on TikTok. */
     ".viewer-stage video{height:100%}",
     ".viewer-foot{display:flex;justify-content:center;min-height:40px;padding:12px}",
@@ -1481,9 +1502,10 @@
       } else {
         const image = doc.createElement("img");
         image.alt = view.item.desc || "Photo";
-        image.style.cssText = "cursor:zoom-in";
-        makeZoomable(image, stage, stage, "cursor:zoom-in");
-        stage.replaceChildren(image);
+        const photo = photoCanvas(image);
+        photo.style.cssText = "cursor:zoom-in";
+        makeZoomable(photo, stage, stage, "cursor:zoom-in");
+        stage.replaceChildren(photo);
         load(image, view.urls, () => say("This photo couldn't be loaded."));
       }
 
