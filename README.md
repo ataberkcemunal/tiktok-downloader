@@ -3,6 +3,12 @@
 Save videos, photo posts, stories and profile pictures from TikTok in your browser.
 The script selects the highest-quality video it can download from the web player.
 
+<p align="center">
+  <img src="assets/preview.png" width="100%" alt="tiktok download history with sample posts and search">
+</p>
+
+**Download history.** Find earlier video and photo downloads by account or caption. The panel uses fictional entries.
+
 ## Install
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/).
