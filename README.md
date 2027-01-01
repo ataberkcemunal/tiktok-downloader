@@ -4,10 +4,13 @@ Save videos, photo posts, stories and profile pictures from TikTok in your brows
 The script selects the highest-quality video it can download from the web player.
 
 <p align="center">
-  <img src="assets/preview.png" width="100%" alt="tiktok download history with sample posts and search">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/tiktok-feed-dark.webp">
+    <img src="assets/tiktok-feed-light.webp" width="100%" alt="TikTok Downloader showing 1080p video quality label below Share and single-slide plus All 3 buttons on a photo post">
+  </picture>
 </p>
 
-**Download history.** Find earlier video and photo downloads by account or caption. The panel uses fictional entries.
+**On TikTok.** Download buttons sit directly below Share — displaying the highest-ranked video quality (`1080p`) on videos, and both current-slide (`1/3`, pink when saved) and **All** buttons on multi-photo posts. Shown with synthetic sample media.
 
 ## Install
 
@@ -29,6 +32,10 @@ The script selects the highest-quality video it can download from the web player
 Files follow the pattern `username (Display Name) - caption - id`.
 
 ## Browse a profile
+
+<p align="center">
+  <img src="assets/tiktok-gallery.webp" width="100%" alt="TikTok Downloader All posts profile gallery showing multi-photo posts side by side, 1080p video card, and Only photo posts filter">
+</p>
 
 Select **All posts** at the end of the profile tabs. Scroll to load more posts.
 Each card links to the original post and shows its video or photos with download controls.
